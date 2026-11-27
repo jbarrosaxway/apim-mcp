@@ -29,6 +29,9 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { tools } from "./tools.js";
 import { AxwayApi } from "./api.js";
 import * as dotenv from 'dotenv';
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { authenticateHttpRequest, handleWellKnown, loadAuthConfig, logAuthStartup, } from "./auth/oidc.js";
 import { authInfoFromProfile, getAuthScopes, loadDeploymentProfile, loadStdioToolProfile, runWithAuth, setFallbackAuth, } from "./auth/context.js";
 import { PROFILE_SCOPES, requiredScopeFor, toolAllowed, TOOL_ANNOTATIONS, TOOL_TITLES, } from "./auth/tool-scopes.js";
@@ -36,7 +39,15 @@ import { ANALYZE_API_ROOTCAUSE_PROMPT, DIAGNOSE_GATEWAY_PROMPT, POLICY_DEVELOP_P
 import { loadGatewayCodeAnalysisPlaybook, loadPolicyDevelopmentPlaybook, loadPolicyDevDoc, listPolicyDevDocSlugs, } from "./playbook.js";
 import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 const SERVER_VERSION = "1.0.17";
-dotenv.config({ quiet: true });
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const envPath = path.resolve(__dirname, '../.env');
+if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath, override: true, quiet: true });
+}
+else {
+    dotenv.config({ override: true, quiet: true });
+}
 // All operation imports are correct...
 import * as topology from "./operations/topology.js";
 import * as system from "./operations/system.js";
