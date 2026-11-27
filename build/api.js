@@ -140,13 +140,13 @@ export class AxwayApi {
     }
     async logAndRequest(instance, config) {
         const { method, url, data } = config;
-        console.log(`\n[AxwayApi] REQUEST: ${method?.toUpperCase()} ${instance.defaults.baseURL}${url}`);
+        console.error(`\n[AxwayApi] REQUEST: ${method?.toUpperCase()} ${instance.defaults.baseURL}${url}`);
         if (data) {
-            console.log(`[AxwayApi] Request Body: ${JSON.stringify(data, null, 2)}`);
+            console.error(`[AxwayApi] Request Body: ${JSON.stringify(data, null, 2)}`);
         }
         try {
             const response = await instance.request(config);
-            console.log(`[AxwayApi] RESPONSE (${response.status}): ${JSON.stringify(response.data, null, 2)}`);
+            console.error(`[AxwayApi] RESPONSE (${response.status}): ${JSON.stringify(response.data, null, 2)}`);
             return response;
         }
         catch (error) {
@@ -263,6 +263,59 @@ export class AxwayApi {
     /** GET /deployment/domain/deployments — archive IDs and deployment metadata. */
     async listDomainDeployments() {
         const response = await this.getGateway(`/deployment/domain/deployments`);
+        return response.data;
+    }
+    // --- Diagnostic read-only methods (Gateway/ANM Router + Topology) ---
+    /** GET /topology/domainStatus — status of all Node Managers in the domain. */
+    async getDomainStatus(refresh = true) {
+        const response = await this.getGateway(`/topology/domainStatus?refresh=${refresh ? "true" : "false"}`);
+        return response.data;
+    }
+    /** GET /router/service/{instance}/api/kps — list KPS stores available on an instance. */
+    async listKpsStores(instanceId) {
+        const encoded = encodeURIComponent(instanceId);
+        const response = await this.apiGateway.get(`/router/service/${encoded}/api/kps`);
+        return response.data;
+    }
+    /**
+     * GET /router/service/{instance}/api/kps/{storeAlias} — query objects in a KPS store.
+     * Read-only. Supports optional `filter` and `sortBy` query parameters.
+     */
+    async queryKpsStore(instanceId, storeAlias, options) {
+        const encInstance = encodeURIComponent(instanceId);
+        const encStore = encodeURIComponent(storeAlias);
+        const params = new URLSearchParams();
+        if (options?.filter)
+            params.append("filter", options.filter);
+        if (options?.sortBy)
+            params.append("sortBy", options.sortBy);
+        const qs = params.toString();
+        const path = `/router/service/${encInstance}/api/kps/${encStore}${qs ? `?${qs}` : ""}`;
+        const response = await this.apiGateway.get(path);
+        return response.data;
+    }
+    /**
+     * GET /router/service/{instance}/api/domainaudit/search — search Domain Audit events.
+     * Read-only. Optional query params: count, ago, beginTimestamp, endTimestamp, beginId, endId.
+     */
+    async searchDomainAudit(instanceId, options) {
+        const encInstance = encodeURIComponent(instanceId);
+        const params = new URLSearchParams();
+        if (options?.count != null)
+            params.append("count", String(options.count));
+        if (options?.ago)
+            params.append("ago", options.ago);
+        if (options?.beginTimestamp)
+            params.append("beginTimestamp", options.beginTimestamp);
+        if (options?.endTimestamp)
+            params.append("endTimestamp", options.endTimestamp);
+        if (options?.beginId)
+            params.append("beginId", options.beginId);
+        if (options?.endId)
+            params.append("endId", options.endId);
+        const qs = params.toString();
+        const path = `/router/service/${encInstance}/api/domainaudit/search${qs ? `?${qs}` : ""}`;
+        const response = await this.apiGateway.get(path);
         return response.data;
     }
     // --- Monitoring API methods ---

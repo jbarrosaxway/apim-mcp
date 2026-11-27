@@ -32,3 +32,9 @@ helm/**/values-*secret*.yaml
 config/axway-gateway-homes.json
 
 
+
+# IDE agent skill sync targets
+.claude/
+.cline/
+.gemini/
+.vscode/skills/

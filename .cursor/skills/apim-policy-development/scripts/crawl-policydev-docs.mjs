@@ -4,7 +4,6 @@
  *
  * Usage:
  *   node skills/apim-policy-development/scripts/crawl-policydev-docs.mjs
- *   node .cursor/skills/apim-policy-development/scripts/crawl-policydev-docs.mjs
  */
 import { chromium } from "playwright";
 import fs from "fs";

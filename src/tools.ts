@@ -585,6 +585,52 @@ const tool56 = {
   }).shape,
 };
 
+const tool57 = {
+  method: "axway_apim_domainstatus_get",
+  description:
+    "Returns the health/status of every Node Manager in the Axway domain (GET /topology/domainStatus). Complements axway_apim_topology_list: topology enumerates groups/instances, this reports whether each Node Manager is reachable and its last-known state — fast first signal for 'is a node down?'. Params: refresh (optional boolean, default true — contact each NM for a live status; set false to read the last cached DomainStatus). Read-only; no mutation. 401/403 on bad Gateway credentials; 5xx on ANM outage. Backoff on 5xx. Use before per-instance traffic/metrics tools when you suspect a node outage. JSON domain status map.",
+  parameters: z.object({
+    refresh: z.boolean().optional().describe("Contact each Node Manager for a live status (default true); false returns the last cached DomainStatus."),
+  }).shape,
+};
+
+const tool58 = {
+  method: "axway_apim_kps_store_list",
+  description:
+    "Lists Key Property Store (KPS) stores on a Gateway instance — METADATA ONLY (GET /router/service/{instance}/api/kps). Returns store aliases, identities, descriptions, type ids, and type property NAMES; it does NOT return KPS object contents and strips any per-store `config` block, so it exposes no tokens, secrets, or customer data. This is the safe, observe-scoped way to validate KPS liveness: if the instance can enumerate its stores, KPS/Cassandra connectivity is working; a 5xx/timeout here is strong host-free evidence the backend is down. Obtain instanceId from axway_apim_topology_list (refresh after pod restarts). Params: instanceId (required). Read-only; reaches KPS over the Router REST API — NO host/SSH/SSM access needed. 404/empty on stale instanceId; 401/403 auth; 5xx when KPS/Cassandra is unreachable. Backoff on 5xx; refresh topology on instance errors. For actual store contents use axway_apim_kps_store_query (admin). JSON with store/alias/type metadata only.",
+  parameters: z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list."),
+  }).shape,
+};
+
+const tool59 = {
+  method: "axway_apim_kps_store_query",
+  description:
+    "ADMIN / SENSITIVE. Reads objects inside one KPS store (GET /router/service/{instance}/api/kps/{storeAlias}). KPS stores can contain OAuth access/refresh tokens, client secrets, API keys, and PII, so this tool requires the mcp:admin scope and is NOT part of read-only observability — for a liveness check use axway_apim_kps_store_list instead. Data-protection built in: secret-looking fields are always replaced with [REDACTED]; for stores whose alias looks credential/token-related the tool returns only the object COUNT unless the caller passes includeSensitive=true (an explicit, auditable admin action). Discover storeAlias via axway_apim_kps_store_list; instanceId from topology. Params: instanceId (required), storeAlias (required), filter (optional server-side filter), sortBy (optional; '-' prefix = descending), includeSensitive (optional boolean; admin opt-in to retrieve redacted contents of a sensitive store — never returns raw secrets). 404 unknown alias; 401/403; 5xx on backend down. Backoff on 5xx. JSON with objectCount, disclosure note, and redacted/withheld objects.",
+  parameters: z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list."),
+    storeAlias: z.string().describe("KPS store alias from axway_apim_kps_store_list."),
+    filter: z.string().optional().describe("Optional server-side filter, e.g. a key value: /kps/{alias}?filter=joe."),
+    sortBy: z.string().optional().describe("Optional sort key; prefix with '-' for descending order."),
+    includeSensitive: z.boolean().optional().describe("Admin opt-in: for credential/token-like stores, return redacted contents instead of count-only. Secret fields remain [REDACTED]. Default false."),
+  }).shape,
+};
+
+const tool60 = {
+  method: "axway_apim_domainaudit_search",
+  description:
+    "Searches Domain Audit events — who changed what and when (GET /router/service/{instance}/api/domainaudit/search). This is the authoritative source for post-deployment/post-upgrade regression attribution: correlate a behavior change with the admin/config action that caused it. Obtain instanceId from axway_apim_topology_list (usually the Admin Node Manager/API Server instance). Params: instanceId (required); ago (optional relative window, e.g. 1h/24h); count (optional max events); beginTimestamp/endTimestamp (optional epoch-millis bounds); beginId/endId (optional id bounds). Read-only; does not alter audit state. 401/403; 5xx on ANM outage; empty when the window has no events. Backoff on 5xx; widen ago when empty. Pair with axway_apim_deployments_list to map events to archive IDs. JSON list of audit events.",
+  parameters: z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list (usually the Admin Node Manager/API Server)."),
+    ago: z.string().optional().describe("Relative lookback window such as '1h' or '24h'."),
+    count: z.number().optional().describe("Maximum number of audit events to return."),
+    beginTimestamp: z.string().optional().describe("Absolute lower bound (epoch milliseconds as string)."),
+    endTimestamp: z.string().optional().describe("Absolute upper bound (epoch milliseconds as string)."),
+    beginId: z.string().optional().describe("Lower bound event id."),
+    endId: z.string().optional().describe("Upper bound event id."),
+  }).shape,
+};
+
 export function tools() {
   return [
     tool0,
@@ -644,5 +690,9 @@ export function tools() {
     tool54,
     tool55,
     tool56,
+    tool57,
+    tool58,
+    tool59,
+    tool60,
   ];
 }

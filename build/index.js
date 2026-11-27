@@ -11,6 +11,13 @@
  *    to its real implementation.
  * 6. Starting the HTTP server to listen for client requests (e.g. a language model).
  */
+// In stdio mode, stdout is strictly reserved for JSON-RPC protocol.
+// Divert console.log to console.error (stderr) immediately so nothing corrupts the stream.
+if (process.env.TRANSPORT_MODE === 'stdio' ||
+    process.argv.includes('--stdio') ||
+    process.argv.includes('-s')) {
+    console.log = (...args) => console.error(...args);
+}
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -23,13 +30,13 @@ import { tools } from "./tools.js";
 import { AxwayApi } from "./api.js";
 import * as dotenv from 'dotenv';
 import { authenticateHttpRequest, handleWellKnown, loadAuthConfig, logAuthStartup, } from "./auth/oidc.js";
-import { authInfoFromProfile, getAuthScopes, loadStdioToolProfile, runWithAuth, setFallbackAuth, } from "./auth/context.js";
+import { authInfoFromProfile, getAuthScopes, loadDeploymentProfile, loadStdioToolProfile, runWithAuth, setFallbackAuth, } from "./auth/context.js";
 import { PROFILE_SCOPES, requiredScopeFor, toolAllowed, TOOL_ANNOTATIONS, TOOL_TITLES, } from "./auth/tool-scopes.js";
 import { ANALYZE_API_ROOTCAUSE_PROMPT, DIAGNOSE_GATEWAY_PROMPT, POLICY_DEVELOP_PROMPT, SERVER_INSTRUCTIONS, } from "./mcp-guidance.js";
 import { loadGatewayCodeAnalysisPlaybook, loadPolicyDevelopmentPlaybook, loadPolicyDevDoc, listPolicyDevDocSlugs, } from "./playbook.js";
 import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 const SERVER_VERSION = "1.0.17";
-dotenv.config();
+dotenv.config({ quiet: true });
 // All operation imports are correct...
 import * as topology from "./operations/topology.js";
 import * as system from "./operations/system.js";
@@ -43,6 +50,7 @@ import * as access from "./operations/access.js";
 import * as alerts from "./operations/alerts.js";
 import * as quotas from "./operations/quotas.js";
 import * as fragment from "./operations/fragment.js";
+import * as diagnostics from "./operations/diagnostics.js";
 const SESSION_ID_HEADER_NAME = "mcp-session-id";
 /**
  * Custom MCP server for interacting with the Axway environment.
@@ -285,7 +293,7 @@ class AxwayMcpServer extends McpServer {
         this.server.setRequestHandler(ListToolsRequestSchema, () => {
             const scopes = getAuthScopes();
             const allowed = tools().filter((t) => toolAllowed(t.method, scopes));
-            console.log(`StreamableHTTP: tools/list scopes=${scopes.join(" ") || "(none)"} allowed=${allowed.length}/${tools().length}`);
+            console.error(`StreamableHTTP: tools/list scopes=${scopes.join(" ") || "(none)"} allowed=${allowed.length}/${tools().length}`);
             return {
                 tools: allowed.map((t) => {
                     const schema = zodToJsonSchema(z.object(t.parameters), {
@@ -339,6 +347,21 @@ class AxwayMcpServer extends McpServer {
     async handleRequest(req, res) {
         console.log(`StreamableHTTP: ${req.method} ${req.url} - Headers:`, Object.keys(req.headers));
         console.log(`StreamableHTTP: Current sessions before request: ${Object.keys(this.transports).join(', ')}`);
+        // Normalize Accept header so clients sending */* or missing text/event-stream don't get 406
+        const rawAccept = req.headers.accept;
+        let normalizedAccept = Array.isArray(rawAccept) ? rawAccept.join(', ') : rawAccept || '';
+        if (!normalizedAccept || normalizedAccept === '*/*') {
+            normalizedAccept = 'application/json, text/event-stream';
+        }
+        else {
+            if (!normalizedAccept.includes('text/event-stream')) {
+                normalizedAccept = `${normalizedAccept}, text/event-stream`;
+            }
+            if (!normalizedAccept.includes('application/json')) {
+                normalizedAccept = `application/json, ${normalizedAccept}`;
+            }
+        }
+        req.headers.accept = normalizedAccept;
         const chunks = [];
         for await (const chunk of req) {
             chunks.push(chunk);
@@ -355,17 +378,33 @@ class AxwayMcpServer extends McpServer {
                 return;
             }
             if (sessionId && !this.transports[sessionId]) {
-                console.log(`StreamableHTTP: Invalid session ID: ${sessionId}`);
-                res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                    error: 'Invalid session ID',
-                    message: 'The provided session ID is no longer valid. Please reinitialize the connection.'
-                }));
+                console.log(`StreamableHTTP: Adopting client-injected session ID for GET: ${sessionId}`);
+                const transport = new StreamableHTTPServerTransport({
+                    sessionIdGenerator: undefined,
+                });
+                transport.sessionId = sessionId;
+                transport._initialized = true;
+                await this.connect(transport);
+                res.setHeader(SESSION_ID_HEADER_NAME, sessionId);
+                this.transports[sessionId] = transport;
+                this.sessionTimestamps[sessionId] = Date.now();
+                const capturedSessionId = sessionId;
+                transport.onclose = () => {
+                    delete this.transports[capturedSessionId];
+                    delete this.sessionTimestamps[capturedSessionId];
+                    console.log(`StreamableHTTP: Session ${capturedSessionId} closed and removed.`);
+                };
+                await transport.handleRequest(req, res);
                 return;
             }
-            console.log(`StreamableHTTP: No session ID provided for GET request`);
-            res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                error: 'No session ID',
-                message: 'GET requests require a valid session ID. Please initialize the connection first.'
+            // Stateless GET without session
+            res.writeHead(405, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                jsonrpc: "2.0",
+                error: {
+                    code: -32000,
+                    message: "Method Not Allowed: Stateless GET requires session or use POST for JSON-RPC messages."
+                },
+                id: null
             }));
             return;
         }
@@ -374,6 +413,7 @@ class AxwayMcpServer extends McpServer {
             console.log(`StreamableHTTP: POST request received, sessionId: ${sessionId || 'none'}`);
             console.log(`StreamableHTTP: Request body:`, jsonBody ? JSON.stringify(jsonBody).substring(0, 200) + '...' : 'null');
             let transport;
+            // 1. Existing active session
             if (sessionId && this.transports[sessionId]) {
                 console.log(`StreamableHTTP: Using existing session: ${sessionId}`);
                 this.sessionTimestamps[sessionId] = Date.now();
@@ -381,6 +421,28 @@ class AxwayMcpServer extends McpServer {
                 await transport.handleRequest(req, res, jsonBody);
                 return;
             }
+            // 2. Client injected their own Mcp-Session-Id
+            if (sessionId && !this.transports[sessionId]) {
+                console.log(`StreamableHTTP: Adopting client-injected session ID: ${sessionId}`);
+                transport = new StreamableHTTPServerTransport({
+                    sessionIdGenerator: undefined,
+                });
+                transport.sessionId = sessionId;
+                transport._initialized = true;
+                await this.connect(transport);
+                res.setHeader(SESSION_ID_HEADER_NAME, sessionId);
+                this.transports[sessionId] = transport;
+                this.sessionTimestamps[sessionId] = Date.now();
+                const capturedSessionId = sessionId;
+                transport.onclose = () => {
+                    delete this.transports[capturedSessionId];
+                    delete this.sessionTimestamps[capturedSessionId];
+                    console.log(`StreamableHTTP: Session ${capturedSessionId} closed and removed.`);
+                };
+                await transport.handleRequest(req, res, jsonBody);
+                return;
+            }
+            // 3. New session handshake (isInitializeRequest without session ID)
             if (!sessionId && this.isInitializeRequest(jsonBody)) {
                 console.log(`StreamableHTTP: Creating new session for initialize request`);
                 const generatedSessionId = randomUUID();
@@ -397,35 +459,38 @@ class AxwayMcpServer extends McpServer {
                     console.log(`StreamableHTTP: New session created: ${transport.sessionId}`);
                     this.transports[transport.sessionId] = transport;
                     this.sessionTimestamps[transport.sessionId] = Date.now();
-                    const sessionId = transport.sessionId; // Capture value for use in onclose
+                    const capturedSessionId = transport.sessionId;
                     transport.onclose = () => {
-                        delete this.transports[sessionId];
-                        delete this.sessionTimestamps[sessionId];
-                        console.log(`StreamableHTTP: Session ${sessionId} closed and removed.`);
+                        delete this.transports[capturedSessionId];
+                        delete this.sessionTimestamps[capturedSessionId];
+                        console.log(`StreamableHTTP: Session ${capturedSessionId} closed and removed.`);
                     };
-                    console.log(`StreamableHTTP: Session ${transport.sessionId} stored, total sessions: ${Object.keys(this.transports).length}`);
                 }
                 await transport.handleRequest(req, res, jsonBody);
-                console.log(`StreamableHTTP: After handleRequest, sessions: ${Object.keys(this.transports).join(', ')}`);
                 return;
             }
-            if (sessionId && !this.transports[sessionId]) {
-                console.log(`StreamableHTTP: Invalid session ID for POST: ${sessionId}`);
-                res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                    error: 'Invalid session ID',
-                    message: 'The provided session ID is no longer valid. Please reinitialize the connection.'
-                }));
+            // 4. Pure Stateless request (no session ID and not initialize, e.g. tools/list directly)
+            console.log(`StreamableHTTP: Handling stateless request without session handshake`);
+            const statelessTransport = new StreamableHTTPServerTransport({
+                sessionIdGenerator: undefined,
+            });
+            await this.connect(statelessTransport);
+            await statelessTransport.handleRequest(req, res, jsonBody);
+            return;
+        }
+        if (req.method === 'DELETE') {
+            const sessionId = this.getSessionIdFromHeaders(req.headers);
+            if (sessionId && this.transports[sessionId]) {
+                await this.transports[sessionId].handleRequest(req, res);
+                delete this.transports[sessionId];
+                delete this.sessionTimestamps[sessionId];
                 return;
             }
-            console.log(`StreamableHTTP: Invalid POST request - no session ID and not initialize`);
-            res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({
-                error: 'Invalid request',
-                message: 'POST requests require a valid session ID or must be an initialize request.'
-            }));
+            res.writeHead(200).end();
             return;
         }
         console.log(`StreamableHTTP: Method not allowed: ${req.method}`);
-        res.writeHead(405, { 'Allow': 'GET, POST' }).end('Method Not Allowed');
+        res.writeHead(405, { 'Allow': 'GET, POST, DELETE' }).end('Method Not Allowed');
     }
     /**
      * Registers all tools defined in `src/tools.ts` on the MCP server.
@@ -652,6 +717,18 @@ class AxwayMcpServer extends McpServer {
                         case "axway_apim_fragment_validate_submit":
                             result = await fragment.validateFragmentSubmit(this.api, args);
                             break;
+                        case "axway_apim_domainstatus_get":
+                            result = await diagnostics.getDomainStatus(this.api, args.refresh);
+                            break;
+                        case "axway_apim_kps_store_list":
+                            result = await diagnostics.listKpsStores(this.api, args.instanceId);
+                            break;
+                        case "axway_apim_kps_store_query":
+                            result = await diagnostics.queryKpsStore(this.api, args);
+                            break;
+                        case "axway_apim_domainaudit_search":
+                            result = await diagnostics.searchDomainAudit(this.api, args);
+                            break;
                         default:
                             throw new Error(`Tool '${tool.method}' is defined but not implemented in the server.`);
                     }
@@ -713,6 +790,11 @@ async function main() {
     const useStdio = process.env.TRANSPORT_MODE === 'stdio' ||
         process.argv.includes('--stdio') ||
         process.argv.includes('-s');
+    if (useStdio) {
+        // In stdio mode, stdout is strictly reserved for JSON-RPC messages.
+        // Redirect console.log to console.error (stderr) to prevent corrupting MCP client JSON parsers (Cline, Cursor, etc.).
+        console.log = (...args) => console.error(...args);
+    }
     const transportMode = useStdio ? 'stdio' : 'http';
     const server = new AxwayMcpServer(transportMode);
     if (transportMode === 'stdio') {
@@ -737,10 +819,17 @@ async function main() {
     else {
         // HTTP mode: web server with StreamableHTTP
         // Fail-fast if OIDC is misconfigured
-        loadAuthConfig();
+        const authConfig = loadAuthConfig();
         logAuthStartup();
-        // MCP_AUTH_MODE=none → getAuthScopes treats null as admin
-        setFallbackAuth(null);
+        if (authConfig.mode === "none") {
+            const deployProfile = loadDeploymentProfile();
+            const deployAuth = authInfoFromProfile(deployProfile, "deployment");
+            setFallbackAuth(deployAuth);
+            console.log(`Axway MCP Server: auth disabled (mode=none), effective deployment profile: ${deployProfile} (${deployAuth.scopes.join(" ")})`);
+        }
+        else {
+            setFallbackAuth(null);
+        }
         const port = process.env.PORT || 3000;
         const httpServer = createServer((req, res) => {
             // RFC 9728 Protected Resource Metadata (no authentication)

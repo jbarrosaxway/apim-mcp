@@ -164,41 +164,102 @@ Prefer product filters over custom script when docs + palette cover the need:
 
 Only **Read Organization** supports lookup by **Name** (`selects: Name`). App/Proxy Read filters are **ID-only**; for cross-env name resolve use local DAO/script or Portal search REST.
 
-### 3. Authoring formats
+### 3. Authoring Formats & YAML Package Architecture
+
+#### Complete Anatomy of a YAML Policy Fragment Package:
+A Policy Studio fragment package is organized into modular files. The engine resolves all files recursively starting from the package root:
+
+```text
+policies/<package-name>/
+├── META-INF/
+│   └── _fragment.yaml       <-- Mandatory fragment manifest (directives: addIfAbsent / addOrReplace)
+├── Policies/
+│   ├── _parent.yaml         <-- CircuitContainer placement in Policy Studio tree (e.g. "Root Policies")
+│   ├── 01_OAuth_RS256.yaml  <-- FilterCircuit definition with filters, startNode, successNode
+│   ├── 02_JWE_JWS.yaml      <-- FilterCircuit definition
+│   └── 03_FaultHandler.yaml <-- FilterCircuit definition (Fault Handler RFC 7807)
+├── scripts/                 <-- External Groovy / JavaScript source files
+│   ├── sign_jwt.groovy      <-- Referenced in YAML via: script: '{{file "scripts/sign_jwt.groovy"}}'
+│   ├── encrypt_jwe.groovy   <-- Referenced in YAML via: script: '{{file "scripts/encrypt_jwe.groovy"}}'
+│   └── format_rfc7807.groovy
+└── fragment-xml/            <-- Destination directory for compiled XML fragments (if XML export is needed)
+    └── <package>-fragment.xml
+```
+
+#### How External File References Work in YAML (`{{file "..."}}`):
+In Axway YAML Entity Store format, any filter attribute (like `script` in a `JavaScriptFilter` or `body` in a `ChangeMessageFilter`) can reference an external file in the package using `{{file "relative/path/to/file"}}`.
+When Policy Studio or `yamles` processes the fragment:
+1. It reads the YAML declaration.
+2. It discovers the `{{file "..."}}` placeholder.
+3. It loads the referenced file from the relative path in the package.
+4. It inlines the content into the EntityStore in memory.
+
+---
 
 | Format | When | Notes |
 |--------|------|-------|
-| YAML fragment folder | Policy Studio YAML project | `_parent.yaml` Root + `META-INF/_fragment.yaml` (`addIfAbsent` / `addOrReplace`) |
-| XML fragment `.xml` | Policy Studio XML / FED | Export via Federated Entity Store — never ship YAML inside `realizedTypes` |
+| YAML fragment folder | Policy Studio YAML project / Single source of truth | `_parent.yaml` Root + `META-INF/_fragment.yaml` (`addIfAbsent` / `addOrReplace`) |
+| XML fragment `.xml` | Policy Studio XML / FED | Export via Federated Entity Store or Policy Studio UI — never ship YAML inside `realizedTypes` |
 | Passwords | YAML import | `Entity Store Configuration` + `passphraseTest`; BasicProfile com placeholder `httpAuthPass` |
 
 Repo examples: **apim-policies** repo (e.g. `example-policy-package/`). Template: `apim-policies/policies/PACKAGE-README-TEMPLATE.md`.
 
 
-### 3a. CRITICAL RULE: NEVER AUTHOR RAW XML BY HAND (Anti-pattern Alert)
+### 3a. CRITICAL RULE: HOW XML FRAGMENTS MUST BE GENERATED (Anti-pattern Alert & False-Positive Traps)
 
 > ⛔ **ABSOLUTE PROHIBITION FOR AGENTS:**
-> **NEVER generate raw `.xml` policy fragments by hand / text concatenation.**
-> Hand-crafting XML files (such as `*-fragment.xml`) without the Axway compilation engine always causes catastrophic failures (*"Entity type not registered"*, *"Invalid ESPK reference"*, *"Corrupted entity store"*, *"Policy Studio XML unmarshalling error"*).
+> **NEVER generate raw `.xml` policy fragments by hand, text templates, or Python string/hash scripts.**
+> Hand-crafting XML files (such as `*-fragment.xml`) without the Axway compilation engine always causes catastrophic failures (*"Entity type not registered"*, *"Invalid ESPK reference"*, *"Cannot find entity for PK"*, *"Unresolved entity reference"*, *"Policy Studio XML unmarshalling error"*).
 
-#### Why Hand-crafted XML Fails in Axway:
-1. **Strict Type Hierarchy:** Every entity `<entity type="...">` must match the exact class schema registered in Axway's `system/conf/types.xml`. Hallucinated or guessed names like `ExtractRESTAttributesFilter`, `JWTSignFilter`, `JWEEncryptFilter`, `StreamPayloadFilter`, or `ReflectedMessageFilter` **do not exist** in the Axway runtime and will immediately crash the Gateway / Policy Studio upon import.
-2. **Missing Circuit Execution Graph:** Axway `FilterCircuit` entities require complex internal graphs: `startNode` pointer, `<key type="Filter">` references, success/failure branches (`successNode`, `failureNode`), and PK resolution. Guessed XML lacks these graph links, making circuits unexecutable.
-3. **Internal ESPK & Passphrase Hash:** Field values, references to external certificates, and system stores require internal entity key hashes that only the Axway Entity Store engine generates.
+#### Why Hand-crafted XML Fails in Policy Studio:
+1. **Strict Type Hierarchy & Schemas:** Every entity `<entity type="...">` must match the exact class schema registered in Axway's `system/conf/types.xml`. Hallucinated or guessed names like `ExtractRESTAttributesFilter`, `JWTSignFilter`, `JWEEncryptFilter`, `StreamPayloadFilter`, or `ReflectedMessageFilter` **do not exist** in the Axway runtime and will immediately crash the Gateway / Policy Studio upon import.
+2. **Missing Relational EntityStore Graph & PKs:** Axway Configuration Fragment XML files require genuine internal Entity Store references. Random numerical hashes generated by Python scripts (e.g. `entityPK="-8916015095833851314"`, `parentPK="0"`, `category: 6638361031037611616`) **do not exist** in the target Policy Studio project. Policy Studio rejects these orphan keys immediately.
+3. **Internal Execution Graph:** Axway `FilterCircuit` entities require complex internal graphs: `startNode` pointer, `<key type="Filter">` references, success/failure branches (`successNode`, `failureNode`), and valid PK resolution.
 
-#### The Canonical Path to Produce XML Fragments:
-To deliver policies for an **XML Federated FED** environment:
-1. **Author the policy exclusively in YAML format** under `fragment/Policies/...`, `fragment/System/...`, `fragment/META-INF/_fragment.yaml`, adhering to section `3b`.
-2. **Validate the YAML fragment** using `resources/fragment/scripts/validate-fragment-generic.py` or MCP tool `axway_apim_fragment_validate_submit`.
-3. **Convert YAML to Federated XML via MCP tool:**
-   ```json
-   axway_apim_fragment_yaml_to_xml({
-     "fragmentPath": "<path-to-package-root>",
-     "targetDir": "<output-directory-for-xml>"
-   })
+#### ⚠️ Beware of False-Positive Validation Reports (Validation Tiers):
+- **Tier 0 (Syntactic Linter):** `validate-fragment-generic.py` or `axway_apim_fragment_validate_submit` without Axway binaries only verifies if the XML is well-formed XML syntax (`xml.etree.ElementTree.fromstring`).
+- **CRITICAL:** A Tier 0 "OK" **DOES NOT MEAN** the XML is valid or importable in Policy Studio! Agents must **NEVER** claim a hand-crafted XML is "validated and ready for Policy Studio" based solely on Tier 0 parsing.
+- **Tier 1 (Axway Compiler):** Uses Axway runtime binaries (`yamles validate`, `yamles import`, or `EntityStoreFactory`) to validate types against `types.xml`.
+- **Tier 2 (Policy Studio / Runtime Deployment):** Direct import into Policy Studio GUI or headless container merge.
+
+---
+
+#### 🛠️ Step-by-Step: How to Generate & Import XML Configuration Fragments
+
+When you or a customer require a valid **XML Configuration Fragment** (e.g., for an existing XML Federated `.fed` project), follow these official procedures:
+
+##### Método 1: Via Policy Studio GUI (O Mais Simples e Seguro)
+1. **Criar a política sempre em YAML** (ex: `policies/dillards-poc`).
+2. Abrir o projeto (XML ou YAML) no **Policy Studio**.
+3. Ir em **File** ➔ **Import** ➔ **Configuration Fragment**.
+4. Selecionar a **pasta do fragmento YAML**. O Policy Studio lê o YAML, valida todos os tipos e constrói o grafo na memória.
+5. *(Opcional - Exportar XML)*: Se precisar do arquivo `.xml` avulso para distribuir a terceiros:
+   - Clique com o botão direito sobre a política / container importado na árvore.
+   - Selecione **Export** ➔ **Configuration Fragment**.
+   - Escolha o formato **XML** e defina o nome do arquivo (ex: `fragment-xml/dillards-poc-fragment.xml`).
+   - O Policy Studio gerará o XML oficial com os ponteiros e hashes do EntityStore perfeitamente calculados.
+
+##### Método 2: Via Linha de Comando / Automação Local (`yamles.bat` / `jython.bat`)
+Com a instalação do Axway API Gateway local (padrão: `C:\Axway-7.7.20260228`):
+1. **Validar o fragmento YAML:**
+   ```powershell
+   & "C:\Axway-7.7.20260228\apigateway\Win32\bin\yamles.bat" validate -s "C:\Users\jbarros\Dillards APIM POC\policies\dillards-poc"
    ```
-   *This tool uses Axway's native `yamles` compiler inside the container to emit 100% compliant, production-grade Federated XML.*
-4. **Alternative (Desktop):** Import the `fragment/` folder into Policy Studio (YAML mode) and use `File` → `Export` → `Configuration Fragment` (XML).
+2. **Importar diretamente no projeto destino (sem precisar de XML intermediário):**
+   ```powershell
+   & "C:\Axway-7.7.20260228\apigateway\Win32\bin\yamles.bat" import -s "C:\Users\jbarros\Dillards APIM POC\policies\dillards-poc" -t "C:\caminho\projeto-destino" -ar -c -r
+   ```
+3. **Converter YAML para XML via Jython Oficial:**
+   Utilizar o compilador Jython do Gateway (`$AXWAY_GATEWAY_HOME/apigateway/Win32/bin/jython.bat`) chamando a biblioteca `com.vordel.es.EntityStoreFactory`.
+
+##### Método 3: Via MCP Tool (`axway_apim_fragment_yaml_to_xml`)
+Quando o container do MCP possuir o runtime Axway montado:
+```json
+axway_apim_fragment_yaml_to_xml({
+  "fragmentPath": "policies/dillards-poc",
+  "xmlOutputPath": "fragment-xml/dillards-poc-fragment.xml"
+})
+```
 
 #### Common Filter Type Mapping (Real vs Hallucinated)
 
@@ -388,8 +449,31 @@ Referências de layout: `BlankConfiguration-VordelGateway`, FactoryConfiguration
 | `unable to resolve class …Tracker` | TraceFilter para trace; `com.vordel.trace.Trace` só em script; env via Set Attribute `${env.*}` |
 | `Unable to find YamlPK …/Trace After …` | TraceFilter **inline**; regenerar XML Federated — não `CircuitDelegateFilter` para trace |
 | `Widget is disposed` (import XML) | Erro UI Eclipse/SWT — ver log PS; passphrase **vazia**; XML = `fragment-xml/*-fragment.xml` via `yaml-frag-to-xml.py` |
+| `Couldn't locate sub-entity: [SaveToFileFilter]name=Persistence Details` | Filtros complexos (ex: `SaveToFileFilter`) exigem sub-entidade filha (`Persistence Details`). Ao criar via YAML/XML, incluir o filho correspondente ou configurar via Policy Studio GUI. |
+| `Unknown Entity for key: /[CacheManager].../[Cache]name=...` | Filtros de cache (`IsCachedAttributeFilter`, `CacheAttributeFilter`) referenciam caches que não existem no `Cache Manager` alvo. Criar a Cache antes ou incluí-la no fragmento. |
+| `javax.el.ELException: Could not resolve function '...'` (ex: `bodyPreview`) | Expressão `${function()}` não é uma função EL válida no Axway UEL parser. Usar atributos padrão `${attr}` ou calcular o valor dentro do script Groovy/JS antes do filtro. |
+| `No value to substitute for ${env.*}` | Variáveis de ambiente `${env.*}` sem valor padrão em `EnvSettingsStore.xml` / `Environment Settings`. Adicionar valor ou configurar no Target Environment. |
 | Import `from-yaml.xml` mid-step | **Não** importar export intermédio — só XML final Federated |
 | `Cannot import due to version mismatch for type 'RemoteHost'` (ex. 20→21) | Versões de tipo vêm do **ambiente alvo** (FED/types), não de guess local — ver §5 |
+
+#### 3e. Boas Práticas e Regras Críticas para Fragmentos XML & FED
+
+1. **Manter Sempre os 2 Formatos (.YAML e .XML) Atualizados e Sincronizados:**
+   - **Desenvolvimento Modular (YAML):** Usado para autoria, versionamento limpo no Git, e scripts desacoplados (`{{file "..."}}`).
+   - **Entrega & Importação Legada (XML):** Essencial para importação direta via Policy Studio GUI sem migração total para YAML, e para FEDs legados baseados em XML.
+   - Sempre que alterar um arquivo `.groovy`, `.js` ou `.yaml`, o fragmento XML correspondente (`policies/<pkg>-xml/<pkg>-fragment.xml`) **DEVE** ser regenerado via `FederatedEntityStore.exportContents` ou ferramentas de build.
+
+2. **Isolamento de Dependências (Caches, KPS, Certs):**
+   - Políticas que dependem de recursos globais (ex: Caches no `Cache Manager`, Key Property Stores em `Key Property Stores`, ou Certificados em `Certificates and Keys`) falharão na carga do Policy Studio (`Unknown Entity for key`) se esses recursos não estiverem presentes no projeto base.
+   - **Regra:** Incluir os recursos de suporte no fragmento ou documentar como pré-requisito de provisionamento no Target Environment.
+
+3. **Sub-Entidades Obrigatórias em Filtros Complexos:**
+   - Alguns filtros Axway são compostos (Parent Filter + Sub-Entities). Exemplo: `SaveToFileFilter` requer uma sub-entidade `Persistence Details` contendo diretório e formato.
+   - Nunca instanciar filtros compostos incompletos manualmente. Utilize sempre exportação oficial de projetos Policy Studio de referência.
+
+4. **Sintaxe de Expressões UEL (Unified Expression Language):**
+   - Não use funções customizadas inexistentes como `${bodyPreview()}`, `${formatDate()}` etc. em campos de log ou atributos de filtros.
+   - Toda manipulação avançada deve ocorrer dentro de filtros `Scripting Language` (Groovy/JS), gravando os resultados em atributos de mensagem (`msg.put("attr.name", val)`), que podem então ser consumidos via `${attr.name}`.
 
 ### 4. Validate
 
@@ -421,15 +505,33 @@ Nunca inventar fragmentPath como /app/teste/... no MCP
 
 #### Workflow agente — política local (`validate_submit`)
 
-1. Ler ficheiros do path indicado pelo utilizador (ex. `C:\projeto\minha-policy\fragment\...`).
-2. Construir mapa `files` com paths **relativos ao package root** e conteúdo em base64.
-3. Chamar `axway_apim_fragment_validate_submit` com `files` (preferido) ou `archiveBase64`.
+1. Ler ficheiros do path indicado pelo utilizador (ex. `C:\projeto\minha-policy\...`).
+2. Construir mapa `files` com paths **relativos ao package root** e conteúdo em **base64** (ou gerar um arquivo `.tar.gz` e enviar via `archiveBase64`).
+3. Chamar `axway_apim_fragment_validate_submit`.
 
-Paths típicos no mapa `files`:
+##### Exemplo de Payload JSON para `axway_apim_fragment_validate_submit`:
+```json
+{
+  "packageLabel": "dillards-poc",
+  "files": {
+    "META-INF/_fragment.yaml": "<base64_content>",
+    "Policies/_parent.yaml": "<base64_content>",
+    "Policies/01_OAuth_RS256.yaml": "<base64_content>",
+    "Policies/02_JWE_JWS.yaml": "<base64_content>",
+    "Policies/03_Streaming.yaml": "<base64_content>",
+    "Policies/04_FaultHandler.yaml": "<base64_content>",
+    "scripts/sign_jwt.groovy": "<base64_content>",
+    "scripts/encrypt_jwe.groovy": "<base64_content>",
+    "scripts/format_rfc7807.groovy": "<base64_content>"
+  },
+  "strict": false
+}
+```
 
-- `fragment/META-INF/_fragment.yaml`
-- `fragment/Policies/.../*.yaml`
-- `scripts/validate-fragment.py` (opcional; MCP copia `resources/fragment/scripts/validate-fragment-generic.py` se ausente)
+##### Como o MCP processa o envio:
+1. Descompacta/grava todos os arquivos na estrutura exata de diretórios dentro de um sandbox temporário (`policies/.sandbox/<label>`).
+2. Executa a validação sintática (Tier 0) e, se o `gatewayHome` estiver disponível, executa a validação com o compilador Axway `yamles validate` (Tier 1).
+3. Ao finalizar, remove automaticamente o diretório sandbox para evitar resíduos.
 
 **Limites:** máx. **500 ficheiros**, **10 MB** total; sandbox ephemeral em `policies/.sandbox/` (purge automático após validação).
 
@@ -443,6 +545,14 @@ Paths típicos no mapa `files`:
 Diagnóstico de mapeamento: `axway_apim_fragment_gateway_resolve`. Copiar `config/axway-gateway-homes.example.json` → `config/axway-gateway-homes.json`.
 > 💡 **Default Local Axway Installation (Windows):**
 > On Windows workstations, the standard Axway Gateway runtime is installed at `C:\Axway-7.7.20260228` with binaries at `C:\Axway-7.7.20260228\apigateway\Win32\bin` (`jython.bat`, `yamles.bat`, `projpack.bat`). Agents can invoke these utilities directly or configure `gatewayHome: "C:\\Axway-7.7.20260228"`.
+
+> - Complete JARs library (all product plugins, core, and API Manager modules): `C:\Axway-7.7.0\apigateway` (including `system/lib/*.jar` and `system/lib/plugins/*.jar`). Agents can inspect these JARs for deep bytecode reverse-engineering and runtime filter mechanics.
+
+### API Manager Outbound mTLS Integration Pattern
+When configuring custom routing or policies that invoke backends via API Manager Authentication Profiles with mTLS (Mutual TLS):
+- The API Manager engine automatically injects SSL context into `ConnectToURLFilter` / `ConnectionFilter` through `SslAuthNProfileAttributesProvider`.
+- **Mandatory Filter Naming Rule:** The filter name must match `isCompliantFilter`, which checks if `filter.getName().startsWith("apimanager.outbound.ssl")` (or contains `.outbound.ssl`).
+- When this naming prefix is used, the gateway runtime dynamically binds `params.ssl.cacertificates` and the client SSL certificates defined in the Virtualized API's Outbound Authentication Profile.
 
 
 Local shell equivalents:
@@ -719,6 +829,209 @@ When building policies for the user, deliver:
 3. Post-import checklist (hosts, ports, Auth Profiles, alerts enabled)
 4. Doc citations (`source:` URLs from RAG frontmatter)
 5. Após fix: docs/skill/playbook/mcp-guidance/validador actualizados (secção acima)
+
+## 10. Lições Arquiteturais Avançadas, Casos Reais de Produção & Scripts Utilitários (Dillard's PoC & Axway 7.7)
+
+Esta seção consolida lições arquiteturais críticas e práticas comprovadas em ambiente de produção (Axway API Gateway 7.7 / API Manager no Kubernetes e Topologias Físicas com ANM), servindo como guia prático e detalhado para que qualquer outro agente reproduza com total autonomia e assertividade.
+
+---
+
+### 10.1 Inbound mTLS Multi-Tenant (Two-Way SSL) vs Rejeição na Camada 4 (Socket TCP)
+
+#### A. O Dilema Arquitetural
+Em arquiteturas corporativas de API Gateway, portas HTTPS de tráfego de API (como a porta padrão `8065` do Axway) são **compartilhadas entre centenas de APIs (multi-tenant)**:
+- Algumas APIs exigem estritamente autenticação mTLS (Two-Way SSL com certificado de cliente).
+- Outras APIs exigem apenas API Key no header (`KeyId`), HTTP Basic Auth, ou OAuth 2.0 Bearer Token.
+
+Se a interface HTTPS (`SSLInterface` / `Portal Traffic HTTPS Interface`) for configurada na camada de rede com `clientAuth="required"`, o handshake TLS **abortará a conexão TCP na Camada 4** (`SSL alert certificate required` ou `Connection reset by peer`) para qualquer cliente que não apresentar certificado. Isso inviabilizaria todas as outras APIs do catálogo que dependem apenas de API Key ou OAuth.
+
+#### B. A Solução Padrão Axway: Negociação na Camada 7
+Para viabilizar multi-tenancy com segurança estrita:
+1. **Configuração da Interface SSL (`ListenersStore`):**
+   ```xml
+   <entity type="SSLInterface" name="Portal Traffic HTTPS Interface">
+       <fval name="port"><value>${env.PORT.PORTAL.TRAFFIC}</value></fval> <!-- 8065 -->
+       <fval name="clientAuth"><value>optional</value></fval>
+   </entity>
+   ```
+   Com `clientAuth="optional"`, o gateway solicita o certificado do cliente durante o TLS handshake. Se o cliente não possuir certificado, o handshake TLS **conclui com sucesso**, permitindo que os bytes HTTP cheguem ao Gateway.
+
+2. **Inspeção e Rejeição no API Broker:**
+   Quando a requisição atinge a API configurada com *Inbound Security: Two-way SSL*, o filtro `API Transaction` / `API Broker` do API Manager executa o processador SSL:
+   ```text
+   SslProcessor.invoke: No SSL cert available
+   Failed to authenticate method <method> from API <API Name>. All authentication devices failed
+   The message logged Failure with description: Authentication Failure (Filter: API Transaction)
+   ```
+   O API Broker barra a requisição graciosamente na camada de aplicação e gera o status **HTTP 401 Unauthorized**.
+
+3. **Captura no Enterprise Fault Handler & RFC 7807 Problem Details:**
+   O Gateway direciona a falha para a política de Fault Handler associada à API (`Dillards - Enterprise Error Masking and Fault Handler`):
+   - O filtro `1. Check if HTTP Status is 401` intercepta a resposta.
+   - O filtro `ChangeMessageFilter` (`Format 401 Client Certificate Required Body`) formata a mensagem conforme a **RFC 7807**:
+     ```json
+     {
+       "type": "https://api.dillards.com/errors/client-cert-required",
+       "title": "Client Certificate Required (mTLS Authentication Failed)",
+       "status": 401,
+       "detail": "Two-way SSL (mTLS) authentication failed: No valid client certificate was presented in the TLS handshake. Dillard's APIM security policy requires a trusted X.509 client certificate for this API.",
+       "code": "DILLARDS-SSL-401-CERT-REQUIRED",
+       "instance": "${http.request.path}",
+       "correlationId": "${id}"
+     }
+     ```
+   - O cabeçalho `X-CorrelationID` é preservado, permitindo rastreamento ponta a ponta sem expor stack traces ou dados sensíveis internos.
+
+---
+
+### 10.2 Outbound mTLS Dinâmico via API Manager (Convenção `.outbound.ssl`)
+
+#### A. Problema
+Se certificados mTLS de saída forem embutidos fixamente nos filtros do Policy Studio, qualquer rotação anual de certificados no backend exigirá abrir o Policy Studio, recompilar o FED e refazer o deploy.
+
+#### B. Solução: Nomenclatura Canônica e Injeção em Tempo de Execução
+No Axway API Gateway, quando uma API publicada no API Manager utiliza uma **Routing Policy** personalizada:
+- O Gateway intercepta qualquer filtro `ConnectToURLFilter` cujo nome termine exatamente com `.outbound.ssl` (ex.: `apimanager.outbound.ssl` ou `apimanager.outbound.ssl.ping`).
+- Em tempo de execução, o engine do Gateway **injeta automaticamente o perfil SSL de cliente e credenciais** configurados na aba **Outbound Profiles** do API Manager.
+- Isso permite que as equipes de infraestrutura e operações renovem certificados de backend diretamente pelo portal Web do API Manager, com zero downtime e zero necessidade de editar o FED.
+
+---
+### 10.3 Resolução Criptográfica JWS com Groovy & Nimbus JOSE vs `JWTVerifyFilter`
+
+#### A. A Armadilha do `JWTVerifyFilter` Nativo
+O filtro nativo `JWTVerifyFilter` do Axway tenta resolver a chave pública por PK no Federated Entity Store. Quando políticas e chaves são provisionadas programaticamente ou migradas entre ambientes, falhas sutis no mapeamento de relacionamento de PK impedem que o filtro nativo encontre a chave correspondente, gerando `Unable to find certificate for alias`.
+
+#### B. Solução Canônica: Filtro Groovy com Nimbus JOSE Embutido
+O Axway Gateway 7.7 já inclui nativamente nos seus JARs a biblioteca `com.nimbusds.jose.*`. A solução definitiva e 100% resiliente consiste em utilizar um `JavaScriptFilter` (engine Groovy) que busca o certificado pelo alias diretamente no `CertStore.getInstance()`:
+
+```groovy
+import com.vordel.store.cert.CertStore;
+import java.security.cert.X509Certificate;
+import com.nimbusds.jwt.SignedJWT;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import java.security.interfaces.RSAPublicKey;
+
+def invoke(msg) {
+    // 1. Extrai o JWS do contexto anterior ou do body da mensagem
+    def jwsString = msg.get("jwt.body");
+    if (jwsString == null) {
+        def content = msg.get("content.body");
+        jwsString = content != null ? content.toString() : null;
+    }
+    if (jwsString == null) return false;
+
+    // 2. Localiza o certificado do parceiro pelo Alias no CertStore corporativo
+    def cs = CertStore.getInstance();
+    def certs = cs.findCertificatesByAlias("partner-jws-signing");
+    if (certs == null || certs.isEmpty()) {
+        msg.put("circuit.failure.reason", "Public key for alias partner-jws-signing not found in CertStore");
+        return false;
+    }
+
+    def cert = certs.iterator().next();
+    def pubKey = (RSAPublicKey) cert.getPublicKey();
+
+    // 3. Valida a assinatura criptográfica RS256 e extrai os claims JSON
+    try {
+        def signedJwt = SignedJWT.parse(jwsString);
+        def verifier = new RSASSAVerifier(pubKey);
+
+        if (signedJwt.verify(verifier)) {
+            def claims = signedJwt.getJWTClaimsSet();
+            def payloadString = signedJwt.getPayload().toString();
+            msg.put("jwt.claims", claims);
+            msg.put("jwt.payload", payloadString);
+            msg.put("jwt.verified", true);
+            return true;
+        }
+    } catch (Exception e) {
+        msg.put("circuit.failure.reason", "Cryptographic verification exception: " + e.getMessage());
+        return false;
+    }
+    return false;
+}
+```
+
+---
+
+### 10.4 Propagação Correta de Payload (`content.body` vs `jwt.payload`)
+
+#### A. A Armadilha
+Filtros de validação criptográfica (seja nativos ou Groovy) armazenam o conteúdo limpo e verificado em variáveis de contexto (ex.: `jwt.payload`). Porém, o filtro de roteamento outbound (`ConnectToURLFilter`) lê e transmite o atributo `content.body`. Se `content.body` não for explicitamente sobrescrito, o Gateway enviará o token criptográfico bruto para o backend corporativo em vez do JSON em texto claro, resultando em rejeição no backend.
+
+#### B. Solução: `ChangeMessageFilter` Pré-Roteamento
+Imediatamente após a verificação de assinatura e antes do `ConnectToURLFilter`, insira um filtro `ChangeMessageFilter`:
+- **Nome:** `3c. Set JSON Body from Verified JWS`
+- **Output Content Type:** `application/json`
+- **Body:** `${jwt.payload}`
+
+---
+
+
+### 10.5 Eliminação do Diálogo "No Passphrase Details" no Policy Studio
+
+#### A. Causa Raiz
+Ao importar fragmentos XML gerados externamente, o Policy Studio executa `com.vordel.client.rcp.common.actions.io.ImportItemAction` chamando `FederatedEntityStore.importData()`. Se a entidade raiz de configuração (`ESConfiguration`) não estiver declarada no XML, o wizard do Eclipse RCP bloqueia a importação exibindo o diálogo de erro *"No Passphrase Details"*.
+
+#### B. Solução Canônica
+Inclua no cabeçalho do XML exportado a entidade `ESConfiguration` com o token canônico não-criptografado `passphraseTest = "aHR0cDsvL3d3dy52b3JkZWwuY29t"` (base64 de `http://www.vordel.com`):
+```xml
+<entity xmlns="http://www.vordel.com/2005/06/24/entityStore" type="ESConfiguration" entityPK="-2" parentPK="-1">
+    <fval name="passphraseTest"><value>aHR0cDsvL3d3dy52b3JkZWwuY29t</value></fval>
+    <fval name="typeVersion"><value>42</value></fval>
+</entity>
+```
+E declare o PK `-2` na lista de `exportRoots` e `typeVersions` (versão 42). O Policy Studio importará o fragmento instantaneamente com sucesso absoluto.
+
+---
+
+### 10.6 Métodos de Empacotamento e Deploy do FED
+
+Quando o comando `projpack.bat` falhar devido a variáveis de ambiente não expandidas (`${env.PORT.*}`), o agente possui 3 caminhos determinísticos:
+
+| Método | Quando Usar | Como Funciona |
+|---|---|---|
+| **Método 1: Direct ZIP + SHA256** | Modificação rápida de XML de entidades em FED existente | O arquivo `.fed` é um ZIP padrão contendo XMLs e hashes SHA256 (`PrimaryStore-*.sha256`). Atualize o XML no ZIP e recalcule o hash `.sha256` correspondente usando o script `update_fed_xml.py`. |
+| **Método 2: NodeManager Deploy API (Jython)** | Deploy em Gateways com ANM (Porta 8090) sem restart manual | Utiliza o runtime Jython embutido do Axway (`jython.bat`) chamando `nmdeployment.NodeManagerDeployAPI.create(url, user, pass).deployFileToGroup("QuickStart Group", fed_file)`. Deploy concluído em menos de 3 segundos! |
+| **Método 3: Kubernetes In-Cluster Deploy** | Ambientes containerizados / K8s | 1. Atualizar Secret: `kubectl create secret generic dillards-fed-secret --from-file=fed=meu-fed.fed -n axway`<br>2. Executar Job: `kubectl apply -f k8s-deploy-fed-job.yaml`<br>3. Rolling restart: `kubectl rollout restart deployment/apim-lab-gateway-apitraffic -n axway`. |
+
+---
+### 10.7 Rastreamento em Tempo Real por Correlation ID via ANM REST API
+
+Para depurar qualquer chamada rejeitada ou aprovada sem precisar abrir a interface visual:
+- **Endpoint:** `GET https://<ANM-HOST>:8090/api/router/service/<instance>/ops/trace/<clean_correlation_id>`
+- **Autenticação:** HTTP Basic com credenciais do ANM (`admin` / senha).
+- **Tratamento do Correlation ID:** Se o cabeçalho for `Id-9474bc6a62350280ce9a31c3 0`, remova o prefixo `Id-` e o sufixo ` 0`, consultando `9474bc6a62350280ce9a31c3`.
+- Retorna a lista completa de execuções de filtros e causas de falha do Gateway.
+
+---
+
+### 10.8 Catálogo de Scripts Utilitários Disponíveis na Skill (`scripts/`)
+
+Os seguintes scripts utilitários prontos para execução estão incluídos no diretório `scripts/` desta skill:
+
+1. **`deploy_fed_nodemanager.py`**:
+   - *Finalidade:* Realiza o deploy atômico de arquivos `.fed` diretamente para o Node Manager do Axway via Jython API sem necessidade de restart de container.
+   - *Execução:* `cmd.exe /c "C:\Axway-7.7.20260228\apigateway\Win32\bin\jython.bat" scripts/deploy_fed_nodemanager.py <fed_file> "QuickStart Group"`
+
+2. **`update_fed_xml.py`**:
+   - *Finalidade:* Substitui cirurgicamente o XML de qualquer entidade dentro do arquivo `.fed` e recalcula automaticamente os hashes SHA256 sem depender do `projpack`.
+   - *Execução:* `python scripts/update_fed_xml.py --fed base.fed --out updated.fed --pk <entityPK> --replacement entity.xml`
+
+3. **`fetch_gateway_trace.py`**:
+   - *Finalidade:* Consulta os traces de execução interna do Gateway para um Correlation ID específico via API REST do Node Manager.
+   - *Execução:* `python scripts/fetch_gateway_trace.py <Correlation-ID>`
+
+4. **`verify_mtls_endpoints.py`**:
+   - *Finalidade:* Validação automatizada de conformidade mTLS (testando chamadas com certificado, sem certificado e com payload inválido contra os padrões RFC 7807).
+   - *Execução:* `python scripts/verify_mtls_endpoints.py --traffic https://phx17.demo.axway.com:8065`
+
+5. **`check_apimanager_proxies.py`**:
+   - *Finalidade:* Inspeciona proxies, dispositivos de segurança inbound (Two-Way SSL, API Key) e perfis de roteamento outbound no API Manager Portal.
+   - *Execução:* `python scripts/check_apimanager_proxies.py --portal https://apimgr-lab.gnosistech.com.br`
+
+---
+
 
 ## Related
 

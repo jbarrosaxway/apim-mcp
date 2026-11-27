@@ -91,3 +91,4 @@ Symptom: `Cannot import due to version mismatch for type 'RemoteHost'…` — re
 ```json
 { "tool": "axway_apim_fragment_packages_list", "arguments": {} }
 ```
+\n## Automation & Diagnostic Scripts (`scripts/`)\n\n| Script | Purpose | Runtime |\n|--------|---------|---------|\n| `scripts/deploy_fed_nodemanager.py` | Direct atomic deployment to Axway Admin Node Manager (ANM) | Axway Jython (`jython.bat`) |\n| `scripts/update_fed_xml.py` | Surgical entity update inside FED zip archive + SHA256 recalculation | Python 3 |\n| `scripts/fetch_gateway_trace.py` | Trace retrieval from ANM REST API by Correlation ID | Python 3 |\n| `scripts/verify_mtls_endpoints.py` | Automated Inbound mTLS & RFC 7807 compliance test runner | Python 3 |\n| `scripts/check_apimanager_proxies.py` | Inspection of published proxies, inbound security & outbound SSL | Python 3 |\n| `scripts/crawl-policydev-docs.mjs` | Re-scrapes Axway open docs into the local RAG corpus | Node.js (Playwright) |\n

@@ -15,9 +15,9 @@ env:
   PORT: "3000"
   TZ: "America/Sao_Paulo"
 
-  # Internal cluster DNS targeting apim-lab in the 'axway' namespace
-  AXWAY_GATEWAY_URL: "https://apim-lab-gateway-anm.axway.svc.cluster.local:8090/api"
-  AXWAY_MANAGER_URL: "https://apim-lab-gateway-apimgr.axway.svc.cluster.local:8075/api/portal/v1.4"
+  # URLs targeting phx17 Axway demo environment
+  AXWAY_GATEWAY_URL: "https://phx17.demo.axway.com:8090/api"
+  AXWAY_MANAGER_URL: "https://phx17.demo.axway.com:8075/api/portal/v1.4"
 
   # Insecure / Self-signed certificate support for lab environments
   AXWAY_TLS_REJECT_UNAUTHORIZED: "false"

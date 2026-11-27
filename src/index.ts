@@ -12,6 +12,16 @@
  * 6. Starting the HTTP server to listen for client requests (e.g. a language model).
  */
 
+// In stdio mode, stdout is strictly reserved for JSON-RPC protocol.
+// Divert console.log to console.error (stderr) immediately so nothing corrupts the stream.
+if (
+  process.env.TRANSPORT_MODE === 'stdio' ||
+  process.argv.includes('--stdio') ||
+  process.argv.includes('-s')
+) {
+  console.log = (...args: any[]) => console.error(...args);
+}
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -65,7 +75,7 @@ import { ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 const SERVER_VERSION = "1.0.17";
 
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 // All operation imports are correct...
 import * as topology from "./operations/topology.js";
@@ -80,6 +90,7 @@ import * as access from "./operations/access.js";
 import * as alerts from "./operations/alerts.js";
 import * as quotas from "./operations/quotas.js";
 import * as fragment from "./operations/fragment.js";
+import * as diagnostics from "./operations/diagnostics.js";
 
 
 const SESSION_ID_HEADER_NAME = "mcp-session-id";
@@ -416,7 +427,7 @@ class AxwayMcpServer extends McpServer {
     this.server.setRequestHandler(ListToolsRequestSchema, () => {
       const scopes = getAuthScopes();
       const allowed = tools().filter((t) => toolAllowed(t.method, scopes));
-      console.log(
+      console.error(
         `StreamableHTTP: tools/list scopes=${scopes.join(" ") || "(none)"} allowed=${allowed.length}/${tools().length}`
       );
       return {
@@ -874,6 +885,18 @@ class AxwayMcpServer extends McpServer {
               case "axway_apim_fragment_validate_submit":
                 result = await fragment.validateFragmentSubmit(this.api, args);
                 break;
+              case "axway_apim_domainstatus_get":
+                result = await diagnostics.getDomainStatus(this.api, args.refresh);
+                break;
+              case "axway_apim_kps_store_list":
+                result = await diagnostics.listKpsStores(this.api, args.instanceId);
+                break;
+              case "axway_apim_kps_store_query":
+                result = await diagnostics.queryKpsStore(this.api, args);
+                break;
+              case "axway_apim_domainaudit_search":
+                result = await diagnostics.searchDomainAudit(this.api, args);
+                break;
               default:
                 throw new Error(`Tool '${tool.method}' is defined but not implemented in the server.`);
             }
@@ -939,6 +962,12 @@ async function main() {
   const useStdio = process.env.TRANSPORT_MODE === 'stdio' || 
                    process.argv.includes('--stdio') || 
                    process.argv.includes('-s');
+
+  if (useStdio) {
+    // In stdio mode, stdout is strictly reserved for JSON-RPC messages.
+    // Redirect console.log to console.error (stderr) to prevent corrupting MCP client JSON parsers (Cline, Cursor, etc.).
+    console.log = (...args: any[]) => console.error(...args);
+  }
   
   const transportMode = useStdio ? 'stdio' : 'http';
   const server = new AxwayMcpServer(transportMode);

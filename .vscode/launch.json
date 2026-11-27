@@ -12,12 +12,14 @@
       "console": "integratedTerminal",
       "env": {
         "TRANSPORT_MODE": "http",
-        "AXWAY_GATEWAY_URL": "https://anm.example.com/api",
+        "AXWAY_GATEWAY_URL": "https://phx17.demo.axway.com:8090/api",
         "AXWAY_GATEWAY_USERNAME": "admin",
-        "AXWAY_GATEWAY_PASSWORD": "replace-me",
-        "AXWAY_MANAGER_URL": "https://apimgr.example.com/api/portal/v1.4",
+        "AXWAY_GATEWAY_PASSWORD": "4zxgqo!fW.GPN",
+        "AXWAY_MANAGER_URL": "https://phx17.demo.axway.com:8075/api/portal/v1.4",
         "AXWAY_MANAGER_USERNAME": "apiadmin",
-        "AXWAY_MANAGER_PASSWORD": "replace-me",
+        "AXWAY_MANAGER_PASSWORD": "4zxgqo!fW.GPN",
+        "AXWAY_TLS_REJECT_UNAUTHORIZED": "false",
+        "AXWAY_TLS_INSECURE": "true",
         "TZ": "America/Sao_Paulo"
       }
     }

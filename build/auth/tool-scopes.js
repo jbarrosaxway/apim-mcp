@@ -77,6 +77,10 @@ export const TOOL_ANNOTATIONS = {
     "axway_apim_fragment_gateway_resolve": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
     "axway_apim_fragment_packages_list": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
     "axway_apim_fragment_validate_submit": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+    "axway_apim_domainstatus_get": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
+    "axway_apim_kps_store_list": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
+    "axway_apim_kps_store_query": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
+    "axway_apim_domainaudit_search": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true },
 };
 /**
  * Minimum profile required per tool (must stay in sync with tools() registration).
@@ -140,6 +144,10 @@ export const TOOL_REQUIRED_PROFILE = {
     "axway_apim_fragment_gateway_resolve": "observe",
     "axway_apim_fragment_packages_list": "observe",
     "axway_apim_fragment_validate_submit": "observe",
+    "axway_apim_domainstatus_get": "observe",
+    "axway_apim_kps_store_list": "observe",
+    "axway_apim_kps_store_query": "admin",
+    "axway_apim_domainaudit_search": "observe",
 };
 /** Optional human titles for tools/list. */
 export const TOOL_TITLES = {
@@ -200,11 +208,21 @@ export const TOOL_TITLES = {
     "axway_apim_fragment_gateway_resolve": "Fragment: resolve gatewayHome (tiers)",
     "axway_apim_fragment_packages_list": "Fragment: list policy packages",
     "axway_apim_fragment_validate_submit": "Fragment: validate uploaded package",
+    "axway_apim_domainstatus_get": "Gateway: domain status (all Node Managers)",
+    "axway_apim_kps_store_list": "Gateway: list KPS stores",
+    "axway_apim_kps_store_query": "Gateway: query KPS store contents (admin; may expose secrets)",
+    "axway_apim_domainaudit_search": "Gateway: search Domain Audit events",
 };
 export function parseToolProfile(value) {
     const v = (value || "").trim().toLowerCase();
-    if (v === "observe" || v === "operator" || v === "admin") {
-        return v;
+    if (v === "observe" || v === "observer" || v === "observability") {
+        return "observe";
+    }
+    if (v === "operator") {
+        return "operator";
+    }
+    if (v === "admin") {
+        return "admin";
     }
     return null;
 }
