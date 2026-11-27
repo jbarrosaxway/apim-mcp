@@ -43,10 +43,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const envPath = path.resolve(__dirname, '../.env');
 if (fs.existsSync(envPath)) {
-    dotenv.config({ path: envPath, override: true, quiet: true });
+    dotenv.config({ path: envPath, quiet: true });
 }
 else {
-    dotenv.config({ override: true, quiet: true });
+    dotenv.config({ quiet: true });
 }
 // All operation imports are correct...
 import * as topology from "./operations/topology.js";
