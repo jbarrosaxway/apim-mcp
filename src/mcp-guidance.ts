@@ -10,11 +10,11 @@ export const SERVER_INSTRUCTIONS = `You are connected to the **Axway APIM MCP** 
 
 ## Naming
 Tools: \`axway_apim_<resource>_<action>\` (verbs: list|get|search|create|update|delete|execute|describe|submit).
-Prompts: \`axway_apim_gateway_diagnose\` (saúde/tráfego), \`axway_apim_api_rootcause_analyze\` (FED + análise pelo agente), \`axway_apim_policy_develop\` (Policy Studio / fragments).
+Prompts: \`axway_apim_gateway_diagnose\` (saúde/tráfego), \`axway_apim_api_rootcause_analyze\` (FED + análise pelo agente), \`axway_apim_policy_develop\` (Policy Studio / fragments), \`axway_apim_application_inspect\` (inspecionar application: detalhes, scopes OAuth, acessos, quotas).
 Resources: \`axway://apim/...\` — attach \`axway://apim/playbook/gateway-code-analysis\` for root-cause; \`axway://apim/playbook/policy-development\` + \`axway://apim/docs/policydev/{slug}\` for authoring policies (RAG from Axway apim_policydev docs).
 
 ## When to use (user keywords)
-Gateway, API Gateway, ANM, APIM, Axway, problem, failure, error, down, slow, latency, 5xx, 4xx, timeout, unavailable, health, monitoring, traffic, transaction, topology, instance, proxy, published API, FED, deployment archive, policy, invoke, Connect to URL, routing, organization, application, quota, alert, "me ajude a entender", "problema da API", lib/libs do gateway, caminho local apigateway/system/lib.
+Gateway, API Gateway, ANM, APIM, Axway, problem, failure, error, down, slow, latency, 5xx, 4xx, timeout, unavailable, health, monitoring, traffic, transaction, topology, instance, proxy, published API, FED, deployment archive, policy, invoke, Connect to URL, routing, organization, application, oauth scope, escopo, quota, alert, "me ajude a entender", "problema da API", lib/libs do gateway, caminho local apigateway/system/lib.
 
 ## Natural language = full root-cause playbook
 If the user asks in plain language to understand an API problem/error **and/or** gives a local Gateway path (e.g. \`C:\\Users\\...\\apigateway\` or \`system/lib\`):
@@ -49,6 +49,16 @@ If the user asks in plain language to understand an API problem/error **and/or**
 
 ## APIM administration
 Organizations, users, apps, credentials, lifecycle (\`axway_apim_proxy_update\` + \`lifecycle=publish|unpublish|deprecate\`), OpenAPI import (\`axway_apim_backend_submit\`).
+
+## Playbook — applications e OAuth scopes
+Para perguntas sobre uma application do API Manager (detalhes, scopes OAuth, acessos, quotas):
+1. \`axway_apim_application_list\` — descobrir o \`id\` pelo nome.
+2. \`axway_apim_application_get\` — detalhes e organização dona.
+3. \`axway_apim_application_scopes_get\` — scopes OAuth **atribuídos** à application (Manager: GET /applications/{id}/scope).
+4. \`axway_apim_application_availablescopes_get\` — scopes OAuth **disponíveis** para a application; \`apiScope=true\` lista scopes de API. A diferença entre 4 e 3 são os scopes que a application ainda não tem.
+5. \`axway_apim_access_list\` — APIs (proxies) que a application pode consumir; \`axway_apim_quota_get\` — quota efetiva; \`axway_apim_permission_get\` — ACL de gestão no Manager.
+6. Credenciais (API keys / OAuth clients) exigem \`mcp:admin\`: \`axway_apim_apikey_get\`, \`axway_apim_oauth_get\`.
+Prompt expandido opcional: \`axway_apim_application_inspect\` (mesma sequência, com argumento application = nome ou id).
 
 ## Policy Studio / develop policies
 If the user asks to create or change Gateway policies, filters, listeners, Portal Alerts, Auth Profiles, YAML/XML fragments, OAuth/KPS in Policy Studio:
@@ -139,4 +149,20 @@ export const POLICY_DEVELOP_PROMPT = `Axway Policy Studio development — use sk
 
 Goal / topic from user: {{goal}}
 Target format (yaml|xml|both): {{format}}
+`;
+
+export const INSPECT_APPLICATION_PROMPT = `Axway API Manager application inspection — run via MCP tools (not code):
+
+1. axway_apim_application_list — find the application id from its name (skip when the id is already known)
+2. axway_apim_application_get — details: name, description, enabled, organizationId
+3. axway_apim_application_scopes_get — OAuth scopes ASSIGNED to the application (Manager: GET /applications/{id}/scope); note the default scopes (isDefault=true)
+4. axway_apim_application_availablescopes_get — OAuth scopes AVAILABLE to the application (apiScope=true lists API-level scopes); diff against step 3 to list scopes the application does not have yet
+5. axway_apim_access_list — frontend APIs (proxies) the application is granted to consume
+6. axway_apim_quota_get — effective quota (system default or application-specific)
+7. axway_apim_permission_get — Manager ACL: who can manage this application
+8. Credentials only with mcp:admin: axway_apim_apikey_get, axway_apim_oauth_get — treat returned secrets as confidential
+
+Deliver: application summary (name, organization, enabled), assigned scopes with defaults marked, available-but-not-assigned scopes, granted APIs, and quota. Cite ids, not just names.
+
+Application (name or id): {{application}}
 `;

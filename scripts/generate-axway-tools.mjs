@@ -8,6 +8,8 @@ const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true,
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const WRITE_IDEM = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 const DESTROY = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true };
+const READ_LOCAL = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE_LOCAL = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 function D({ purpose, pre, params, side, errors, retry, siblings, output }) {
   let text = [purpose, pre, params, side, errors, retry, siblings, output].filter(Boolean).join(" ");
@@ -83,6 +85,73 @@ add(
   }),
   `z.object({}).shape`,
   "Gateway: topology (1st step)"
+);
+
+add(
+  "axway_apim_deployment_archive_get",
+  "observe",
+  READ,
+  "Retrieves the deployed Deployment Archive (.fed) for a Gateway instance per Axway ANM Deployment API. Primary: GET /deployment/archive/service/{serviceID}; automatic fallback on EMT/405: GET /router/service/{instance}/api/configuration/archive. Call axway_apim_topology_list first for instanceId (= serviceID). Params: instanceId (optional if single instance); savePath (optional, e.g. /workspace/gateway.fed on MCP host); returnBase64 (optional, default true when savePath omitted — inline base64 up to 8MB for remote agents). Read-only GET; returns source, byteLength, dataBase64 or savedPath, agentNextSteps. Decompile/extract is done by the calling agent using resource axway://apim/playbook/gateway-code-analysis. 404 stale instanceId; 401/403 auth; backoff on 5xx.",
+  `z.object({
+    instanceId: z.string().optional().describe("Gateway instance ID from axway_apim_topology_list (= Axway serviceID). Required when multiple instances exist."),
+    savePath: z.string().optional().describe("Filesystem path on the MCP server to write the decoded .fed ZIP, e.g. /workspace/gateway.fed"),
+    returnBase64: z.boolean().optional().describe("Include result.data as base64 in JSON (default true when savePath is omitted; max 8MB inline). Set false to avoid large payloads when using savePath only."),
+  }).shape`,
+  "Gateway: retrieve deployed FED archive"
+);
+
+add(
+  "axway_apim_policy_archive_get",
+  "observe",
+  READ,
+  "Downloads the Policy Archive (.pol) for a Gateway instance or group archive via Axway Deployment API. GET /deployment/archive/policy/service/{serviceID} or GET /deployment/archive/policy/{groupID}/{archiveID}. Use with environment_archive_get when client cannot merge pol+env locally. Params: instanceId OR (groupId+archiveId); optional savePath/returnBase64. Read-only. Resolve archiveId via axway_apim_deployments_list. 404; 401/403; backoff on 5xx.",
+  `z.object({ instanceId: z.string().optional().describe("Gateway instance ID (= serviceID). Prefer this; required when multiple instances and groupId/archiveId omitted."), groupId: z.string().optional().describe("Topology group ID. Use with archiveId as alternative to instanceId."), archiveId: z.string().optional().describe("Deployment archive ID (often rootProperties.Id from axway_apim_deployments_list). Use with groupId."), savePath: z.string().optional().describe("Optional path on MCP host to write decoded archive bytes."), returnBase64: z.boolean().optional().describe("Include base64 in JSON (default true when savePath omitted; max 8MB inline).") }).shape`,
+  "Gateway: retrieve Policy Archive (.pol)"
+);
+
+add(
+  "axway_apim_environment_archive_get",
+  "observe",
+  READ,
+  "Downloads the Environment Archive (.env) for a Gateway instance or group archive via Axway Deployment API. GET /deployment/archive/environment/service/{serviceID} or GET /deployment/archive/environment/{groupID}/{archiveID}. Complements policy_archive_get / deployment_archive_get (.fed). Params: instanceId OR (groupId+archiveId); optional savePath/returnBase64. Read-only. 404; 401/403; backoff on 5xx.",
+  `z.object({ instanceId: z.string().optional().describe("Gateway instance ID (= serviceID). Prefer this; required when multiple instances and groupId/archiveId omitted."), groupId: z.string().optional().describe("Topology group ID. Use with archiveId as alternative to instanceId."), archiveId: z.string().optional().describe("Deployment archive ID (often rootProperties.Id from axway_apim_deployments_list). Use with groupId."), savePath: z.string().optional().describe("Optional path on MCP host to write decoded archive bytes."), returnBase64: z.boolean().optional().describe("Include base64 in JSON (default true when savePath omitted; max 8MB inline).") }).shape`,
+  "Gateway: retrieve Environment Archive (.env)"
+);
+
+add(
+  "axway_apim_envsettings_get",
+  "observe",
+  READ,
+  "Reads environmentalized settings for a deployed archive as JSON (not a ZIP). GET /deployment/envsettings/service/{serviceID} or GET /deployment/envsettings/{groupID}/{archiveID}. Useful to inspect env overrides without downloading the .env binary. Params: instanceId OR (groupId+archiveId). Read-only. Prefer after topology_list / deployments_list. 404; 401/403; backoff on 5xx.",
+  `z.object({
+    instanceId: z.string().optional().describe("Gateway instance ID (= serviceID)."),
+    groupId: z.string().optional().describe("Group ID; use with archiveId."),
+    archiveId: z.string().optional().describe("Archive ID; use with groupId."),
+  }).shape`,
+  "Gateway: environmentalized settings (JSON)"
+);
+
+add(
+  "axway_apim_group_conf_get",
+  "observe",
+  READ,
+  "Reads a file from the group's conf directory via GET /deployment/group/conf/{groupID}/{filename}. Axway documents this as an internal managedomain helper; may return secrets. Params: groupId (from topology), filename (simple name, no path separators), optional savePath/returnBase64. Read-only but sensitive. Prefer deployment/policy/environment archive tools for standard config. 404; 401/403; backoff on 5xx.",
+  `z.object({
+    groupId: z.string().describe("Topology group ID (e.g. emtGroup)."),
+    filename: z.string().describe("File name under the group conf directory (no path separators)."),
+    savePath: z.string().optional().describe("Optional path on MCP host to write the file."),
+    returnBase64: z.boolean().optional().describe("Include base64/content in JSON when applicable."),
+  }).shape`,
+  "Gateway: read group conf file"
+);
+
+add(
+  "axway_apim_deployments_list",
+  "observe",
+  READ,
+  "Lists deployment metadata for all API Servers in the domain (GET /deployment/domain/deployments), including archive IDs typically in rootProperties.Id. Use before groupId+archiveId downloads (policy/environment/envsettings) or to audit what is deployed where. No parameters. Read-only. Complementary to topology_list (topology has instances; this has archive identity). 401/403; backoff on 5xx.",
+  `z.object({}).shape`,
+  "Gateway: list domain deployments / archive IDs"
 );
 
 add(
@@ -531,6 +600,44 @@ add(
   }),
   `z.object({ id: z.string().describe("Application id whose ACL to read.") }).shape`,
   "APIM: application permissions"
+);
+
+add(
+  "axway_apim_application_scopes_get",
+  "observe",
+  READ,
+  D({
+    purpose:
+      "Lists the OAuth scopes (protected resources) assigned to an application in API Manager, including which of them are the application's default scopes.",
+    pre: "Application id from axway_apim_application_list or axway_apim_application_get.",
+    params: "id required (application id).",
+    side: "Read-only Manager GET /applications/{id}/scope; no mutations and no secrets returned.",
+    errors: "404 if the application does not exist; 401/403 on Manager auth problems; 5xx on Manager outage.",
+    retry: "Backoff on 5xx; fix credentials on 401/403 without blind retries.",
+    siblings: "Compare with axway_apim_application_availablescopes_get for scopes not yet assigned; axway_apim_access_list shows which frontend APIs the application may consume.",
+    output: "JSON with count and scopes array (scopeId, applicationId, scope, isDefault).",
+  }),
+  `z.object({ id: z.string().describe("Application id whose OAuth scopes to list.") }).shape`,
+  "APIM: get application OAuth scopes"
+);
+
+add(
+  "axway_apim_application_availablescopes_get",
+  "observe",
+  READ,
+  D({
+    purpose:
+      "Lists the OAuth scopes available to an application in API Manager — the scopes it could still be granted, as opposed to the ones already assigned to it.",
+    pre: "Application id from axway_apim_application_list or axway_apim_application_get.",
+    params: "id required (application id); apiScope optional boolean — true returns API-level scopes, default false returns application-level scopes.",
+    side: "Read-only Manager GET /applications/{id}/availablescopes; no mutations.",
+    errors: "404 if the application does not exist; 401/403 on Manager auth problems; 5xx on Manager outage.",
+    retry: "Backoff on 5xx; fix credentials on 401/403 without blind retries.",
+    siblings: "Diff against axway_apim_application_scopes_get (assigned scopes) to see what the application still lacks.",
+    output: "JSON with count and availableScopes array (scope, description).",
+  }),
+  `z.object({ id: z.string().describe("Application id whose available OAuth scopes to list."), apiScope: z.boolean().optional().describe("When true, returns API-level scopes instead of application-level scopes (default false).") }).shape`,
+  "APIM: list available OAuth scopes for application"
 );
 
 add(
@@ -996,6 +1103,217 @@ add(
     messages_per_second: z.number().int().positive().describe("Max messages/requests per second.")
   }).shape`,
   "APIM: update application quotas"
+);
+
+add(
+  "axway_apim_fragment_validate",
+  "observe",
+  READ_LOCAL,
+  "Tier 0 (sempre): valida fragment YAML/XML offline (parse, regras estáticas, anti-loop, Portal Alerts) — só Python 3, sem Axway. Tier 1 (opcional): yamles validate + import dry-run quando gatewayHome está resolvido (parâmetro gatewayHome, instanceId+mapeamento productVersion→gatewayHome em config/axway-gateway-homes.json, AXWAY_GATEWAY_HOME, ou entrada única no mapeamento). strict e regenerateXml exigem Tier 1. Use após editar fragment, antes de import no Policy Studio. Params: fragmentPath, yamlOnly, xmlOnly, strict, gatewayHome, instanceId, regenerateXml. Read-only no modo offline; regenerateXml grava fragment-xml/.",
+  `z.object({
+    fragmentPath: z
+      .string()
+      .optional()
+      .describe(
+        "Package root relative to repo or absolute (e.g. policies/example-policy-package)"
+      ),
+    yamlOnly: z.boolean().optional().describe("Validate YAML only"),
+    xmlOnly: z.boolean().optional().describe("Validate XML only"),
+    strict: z
+      .boolean()
+      .optional()
+      .describe("Tier 1: fail if Axway gatewayHome cannot be resolved"),
+    gatewayHome: z
+      .string()
+      .optional()
+      .describe("Axway install root override (Tier 1); highest priority"),
+    instanceId: z
+      .string()
+      .optional()
+      .describe(
+        "Gateway instanceId from axway_apim_topology_list — resolves productVersion and looks up gatewayHome mapping"
+      ),
+    regenerateXml: z
+      .boolean()
+      .optional()
+      .describe(
+        "Tier 1: regenerate XML before validate via yaml-frag-to-xml (writes files; needs resolved gatewayHome)"
+      ),
+  }).shape`,
+  "Fragment: validate YAML/XML"
+);
+
+add(
+  "axway_apim_fragment_yaml_to_xml",
+  "observe",
+  WRITE_LOCAL,
+  "Tier 1 only: regenerates Policy Studio-compatible XML from YAML via Federated Entity Store (yaml-frag-to-xml.py). Requires resolved gatewayHome (gatewayHome param, instanceId+mapping, AXWAY_GATEWAY_HOME, or single mapping entry). Fails clearly if no mapping for target productVersion — use axway_apim_fragment_gateway_resolve to diagnose. After YAML edits before Federated/XML import. Writes xmlOutputPath. Params: fragmentPath, xmlOutputPath, gatewayHome, instanceId. Run axway_apim_fragment_validate after export.",
+  `z.object({
+    fragmentPath: z
+      .string()
+      .optional()
+      .describe("Package root relative to repo or absolute (e.g. policies/example-policy-package)"),
+    xmlOutputPath: z
+      .string()
+      .optional()
+      .describe(
+        "Output XML path; default fragment-xml/example-policy-package-fragment.xml under package"
+      ),
+    gatewayHome: z
+      .string()
+      .optional()
+      .describe("Axway install root override (Tier 1)"),
+    instanceId: z
+      .string()
+      .optional()
+      .describe(
+        "Gateway instanceId — topology productVersion → gatewayHome mapping lookup"
+      ),
+  }).shape`,
+  "Fragment: YAML to XML (Federated)"
+);
+
+add(
+  "axway_apim_fragment_sync_ps_project",
+  "observe",
+  WRITE_LOCAL,
+  "Copies canonical fragment/ tree into ps-project-with-sync/ so Policy Studio project stays aligned with fragment YAML (policies, Portal Alerts, Auth Profiles, libraries). Use after editing fragment/ before opening ps-project in Policy Studio. Requires Python 3 on MCP host. Writes ps-project files (overwrites copied subtrees). Params: fragmentPath (package root), psProjectPath (default ps-project-with-sync under package).",
+  `z.object({
+    fragmentPath: z
+      .string()
+      .optional()
+      .describe("Package root relative to repo or absolute (e.g. policies/example-policy-package)"),
+    psProjectPath: z
+      .string()
+      .optional()
+      .describe("Target ps-project path; default ps-project-with-sync under package"),
+  }).shape`,
+  "Fragment: sync ps-project"
+);
+
+add(
+  "axway_apim_fragment_gateway_resolve",
+  "observe",
+  READ_LOCAL,
+  "Read-only: shows how Tier 1 fragment tools would resolve gatewayHome — productVersion from topology (when instanceId given), mapping from config/axway-gateway-homes.json or AXWAY_GATEWAY_VERSION_MAP, or AXWAY_GATEWAY_HOME. Use before yaml_to_xml when unsure mapping exists. Returns tier 0/1 status and actionable message if Tier 1 unavailable. Params: instanceId (optional), gatewayHome (optional explicit check).",
+  `z.object({
+    instanceId: z
+      .string()
+      .optional()
+      .describe("Gateway instanceId from axway_apim_topology_list for productVersion lookup"),
+    gatewayHome: z
+      .string()
+      .optional()
+      .describe("If set, returns resolution as explicit override without topology"),
+  }).shape`,
+  "Fragment: resolve gatewayHome (tiers)"
+);
+
+add(
+  "axway_apim_fragment_packages_list",
+  "observe",
+  READ_LOCAL,
+  "Read-only discovery of Policy Studio configuration fragment packages discovered under policies/ on the MCP host. Returns the repo root, default package, and package list. Use before axway_apim_fragment_validate to inspect valid fragmentPath values for packages installed in the MCP container. No parameters. Read-only. Scope: observe.",
+  `z.object({}).shape`,
+  "Fragment: list policy packages"
+);
+
+add(
+  "axway_apim_fragment_validate_submit",
+  "observe",
+  READ_LOCAL,
+  "Validates a Policy Studio configuration fragment package submitted from the calling agent or client workspace without requiring the package to be installed in the MCP container. Accepts files (map of relative paths to base64-encoded content) or archiveBase64 (.tar.gz). Validates YAML/XML offline (Tier 0) or with Axway libraries (Tier 1) in an ephemeral sandbox. Params: files, archiveBase64, packageLabel, yamlOnly, xmlOnly, strict, gatewayHome, instanceId, regenerateXml. Scope: observe.",
+  `z.object({
+    files: z
+      .record(z.string())
+      .optional()
+      .describe(
+        "Map of package-relative file paths to base64-encoded file content (e.g. fragment/META-INF/_fragment.yaml)"
+      ),
+    archiveBase64: z
+      .string()
+      .optional()
+      .describe("Base64-encoded .tar.gz archive containing the policy package root"),
+    packageLabel: z
+      .string()
+      .optional()
+      .describe("Optional label for the package (used in logs and sandbox directory name)"),
+    yamlOnly: z.boolean().optional().describe("Validate YAML only"),
+    xmlOnly: z.boolean().optional().describe("Validate XML only"),
+    strict: z
+      .boolean()
+      .optional()
+      .describe("Tier 1: fail if Axway gatewayHome cannot be resolved"),
+    gatewayHome: z
+      .string()
+      .optional()
+      .describe("Axway install root override (Tier 1)"),
+    instanceId: z
+      .string()
+      .optional()
+      .describe(
+        "Gateway instanceId from axway_apim_topology_list — resolves productVersion and looks up gatewayHome mapping"
+      ),
+    regenerateXml: z
+      .boolean()
+      .optional()
+      .describe("Tier 1: regenerate XML before validate via yaml-frag-to-xml (needs resolved gatewayHome)"),
+  }).shape`,
+  "Fragment: validate uploaded package"
+);
+
+add(
+  "axway_apim_domainstatus_get",
+  "observe",
+  READ,
+  "Returns the health/status of every Node Manager in the Axway domain (GET /topology/domainStatus). Complements axway_apim_topology_list: topology enumerates groups/instances, this reports whether each Node Manager is reachable and its last-known state — fast first signal for 'is a node down?'. Params: refresh (optional boolean, default true — contact each NM for a live status; set false to read the last cached DomainStatus). Read-only; no mutation. 401/403 on bad Gateway credentials; 5xx on ANM outage. Backoff on 5xx. Use before per-instance traffic/metrics tools when you suspect a node outage. JSON domain status map.",
+  `z.object({
+    refresh: z.boolean().optional().describe("Contact each Node Manager for a live status (default true); false returns the last cached DomainStatus."),
+  }).shape`,
+  "Gateway: domain status (all Node Managers)"
+);
+
+add(
+  "axway_apim_kps_store_list",
+  "observe",
+  READ,
+  "Lists Key Property Store (KPS) stores on a Gateway instance — METADATA ONLY (GET /router/service/{instance}/api/kps). Returns store aliases, identities, descriptions, type ids, and type property NAMES; it does NOT return KPS object contents and strips any per-store `config` block, so it exposes no tokens, secrets, or customer data. This is the safe, observe-scoped way to validate KPS liveness: if the instance can enumerate its stores, KPS/Cassandra connectivity is working; a 5xx/timeout here is strong host-free evidence the backend is down. Obtain instanceId from axway_apim_topology_list (refresh after pod restarts). Params: instanceId (required). Read-only; reaches KPS over the Router REST API — NO host/SSH/SSM access needed. 404/empty on stale instanceId; 401/403 auth; 5xx when KPS/Cassandra is unreachable. Backoff on 5xx; refresh topology on instance errors. For actual store contents use axway_apim_kps_store_query (admin). JSON with store/alias/type metadata only.",
+  `z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list."),
+  }).shape`,
+  "Gateway: list KPS stores"
+);
+
+add(
+  "axway_apim_kps_store_query",
+  "admin",
+  READ,
+  "ADMIN / SENSITIVE. Reads objects inside one KPS store (GET /router/service/{instance}/api/kps/{storeAlias}). KPS stores can contain OAuth access/refresh tokens, client secrets, API keys, and PII, so this tool requires the mcp:admin scope and is NOT part of read-only observability — for a liveness check use axway_apim_kps_store_list instead. Data-protection built in: secret-looking fields are always replaced with [REDACTED]; for stores whose alias looks credential/token-related the tool returns only the object COUNT unless the caller passes includeSensitive=true (an explicit, auditable admin action). Discover storeAlias via axway_apim_kps_store_list; instanceId from topology. Params: instanceId (required), storeAlias (required), filter (optional server-side filter), sortBy (optional; '-' prefix = descending), includeSensitive (optional boolean; admin opt-in to retrieve redacted contents of a sensitive store — never returns raw secrets). 404 unknown alias; 401/403; 5xx on backend down. Backoff on 5xx. JSON with objectCount, disclosure note, and redacted/withheld objects.",
+  `z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list."),
+    storeAlias: z.string().describe("KPS store alias from axway_apim_kps_store_list."),
+    filter: z.string().optional().describe("Optional server-side filter, e.g. a key value: /kps/{alias}?filter=joe."),
+    sortBy: z.string().optional().describe("Optional sort key; prefix with '-' for descending order."),
+    includeSensitive: z.boolean().optional().describe("Admin opt-in: for credential/token-like stores, return redacted contents instead of count-only. Secret fields remain [REDACTED]. Default false."),
+  }).shape`,
+  "Gateway: query KPS store contents (admin; may expose secrets)"
+);
+
+add(
+  "axway_apim_domainaudit_search",
+  "observe",
+  READ,
+  "Searches Domain Audit events — who changed what and when (GET /router/service/{instance}/api/domainaudit/search). This is the authoritative source for post-deployment/post-upgrade regression attribution: correlate a behavior change with the admin/config action that caused it. Obtain instanceId from axway_apim_topology_list (usually the Admin Node Manager/API Server instance). Params: instanceId (required); ago (optional relative window, e.g. 1h/24h); count (optional max events); beginTimestamp/endTimestamp (optional epoch-millis bounds); beginId/endId (optional id bounds). Read-only; does not alter audit state. 401/403; 5xx on ANM outage; empty when the window has no events. Backoff on 5xx; widen ago when empty. Pair with axway_apim_deployments_list to map events to archive IDs. JSON list of audit events.",
+  `z.object({
+    instanceId: z.string().describe("Gateway instance ID from axway_apim_topology_list (usually the Admin Node Manager/API Server)."),
+    ago: z.string().optional().describe("Relative lookback window such as '1h' or '24h'."),
+    count: z.number().optional().describe("Maximum number of audit events to return."),
+    beginTimestamp: z.string().optional().describe("Absolute lower bound (epoch milliseconds as string)."),
+    endTimestamp: z.string().optional().describe("Absolute upper bound (epoch milliseconds as string)."),
+    beginId: z.string().optional().describe("Lower bound event id."),
+    endId: z.string().optional().describe("Upper bound event id."),
+  }).shape`,
+  "Gateway: search Domain Audit events"
 );
 
 console.log("Tool count:", tools.length);
