@@ -62,6 +62,7 @@ import {
 import {
   ANALYZE_API_ROOTCAUSE_PROMPT,
   DIAGNOSE_GATEWAY_PROMPT,
+  INSPECT_APPLICATION_PROMPT,
   POLICY_DEVELOP_PROMPT,
   SERVER_INSTRUCTIONS,
 } from "./mcp-guidance.js";
@@ -131,6 +132,7 @@ class AxwayMcpServer extends McpServer {
     this.registerDiagnosticPrompt();
     this.registerRootCausePrompt();
     this.registerPolicyDevelopPrompt();
+    this.registerApplicationPrompt();
     this.registerTools();
     this.registerApimResources();
     this.installScopedToolsListHandler();
@@ -198,6 +200,33 @@ class AxwayMcpServer extends McpServer {
           "{{goal}}",
           goal || "(not specified)"
         ).replace("{{format}}", format || "both");
+        return {
+          messages: [{ role: "user" as const, content: { type: "text" as const, text } }],
+        };
+      }
+    );
+  }
+
+  /** MCP prompt: application inspection playbook (details, OAuth scopes, access, quotas). */
+  private registerApplicationPrompt() {
+    this.registerPrompt(
+      "axway_apim_application_inspect",
+      {
+        title: "Inspecionar application do API Manager (detalhes, scopes OAuth, acessos, quotas)",
+        description:
+          "Use when the user asks about an API Manager application: its details, which OAuth scopes it has or can still get, which APIs it can consume, or its quotas. Chains axway_apim_application_list → axway_apim_application_get → axway_apim_application_scopes_get → axway_apim_application_availablescopes_get → axway_apim_access_list → axway_apim_quota_get. Side effects: none (read-only guidance). Note: application API keys and OAuth credentials require mcp:admin (axway_apim_apikey_get / axway_apim_oauth_get).",
+        argsSchema: {
+          application: z
+            .string()
+            .optional()
+            .describe("Application name or id; when only the name is known, resolve the id with axway_apim_application_list first"),
+        },
+      },
+      async ({ application }) => {
+        const text = INSPECT_APPLICATION_PROMPT.replace(
+          "{{application}}",
+          application || "(not specified)"
+        );
         return {
           messages: [{ role: "user" as const, content: { type: "text" as const, text } }],
         };
@@ -801,6 +830,12 @@ class AxwayMcpServer extends McpServer {
                 break;
               case "axway_apim_permission_get":
                 result = await applications.getPermissionsForApplication(this.api, args.id);
+                break;
+              case "axway_apim_application_scopes_get":
+                result = await applications.getApplicationScopes(this.api, args.id);
+                break;
+              case "axway_apim_application_availablescopes_get":
+                result = await applications.getAvailableScopesForApplication(this.api, args.id, args.apiScope);
                 break;
               case "axway_apim_proxy_list":
                 result = await proxies.listApiProxies(this.api);

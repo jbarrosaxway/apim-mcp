@@ -143,6 +143,11 @@ export async function getApplication(api: AxwayApi, id: string) {
           parameters: [{ name: 'id', value: id }]
         },
         {
+          tool_name: 'get_application_scopes',
+          description: `View the OAuth scopes assigned to application '${application.name}'.`,
+          parameters: [{ name: 'id', value: id }]
+        },
+        {
           tool_name: 'list_api_access',
           description: `View which APIs application '${application.name}' has access to.`,
           parameters: [{ name: 'applicationId', value: id }]
@@ -302,6 +307,100 @@ export async function getPermissionsForApplication(api: AxwayApi, id:string) {
     };
   } catch (error) {
     console.error(`Error getting permissions for application ${id}:`, error);
+    throw error;
+  }
+}
+
+/**
+ * Transforms the raw OAuth application scope object into a cleaner format.
+ * @param appScope The raw OAuthAppScope object.
+ * @returns A formatted application scope object.
+ * @internal
+ */
+function transformAppScope(appScope: any) {
+  return {
+    scopeId: appScope.id,
+    applicationId: appScope.applicationId,
+    scope: appScope.scope,
+    isDefault: appScope.isDefault,
+  };
+}
+
+/**
+ * Transforms the raw available OAuth scope object into a cleaner format.
+ * @param scope The raw OAuthScope object.
+ * @returns A formatted available scope object.
+ * @internal
+ */
+function transformAvailableScope(scope: any) {
+  return {
+    scope: scope.scope,
+    description: scope.description,
+  };
+}
+
+/**
+ * Tool to get the OAuth scopes associated with a specific application.
+ * Maps to GET /applications/{id}/scope (operationId getScopesForAppID) in the API Manager API.
+ * @param api AxwayApi class instance.
+ * @param id The application ID.
+ * @returns An object containing the OAuth scopes assigned to the application.
+ */
+export async function getApplicationScopes(api: AxwayApi, id: string) {
+  try {
+    const rawScopes = await api.getApplicationScopes(id);
+    const scopes = (rawScopes || []).map(transformAppScope);
+    return {
+      applicationId: id,
+      count: scopes.length,
+      scopes: scopes,
+      message: `Application ${id} has ${scopes.length} OAuth scopes assigned.`,
+      relatedTools: [
+        {
+          tool_name: 'get_available_scopes_for_application',
+          description: `List OAuth scopes available to application '${id}' to compare assigned vs available.`,
+          parameters: [{ name: 'id', value: id }]
+        },
+        {
+          tool_name: 'get_application',
+          description: `Get details for application '${id}'.`,
+          parameters: [{ name: 'id', value: id }]
+        }
+      ]
+    };
+  } catch (error) {
+    console.error(`Error getting OAuth scopes for application ${id}:`, error);
+    throw error;
+  }
+}
+
+/**
+ * Tool to get the OAuth scopes available to a specific application.
+ * Maps to GET /applications/{id}/availablescopes (operationId getAvailableScopesForAppID) in the API Manager API.
+ * @param api AxwayApi class instance.
+ * @param id The application ID.
+ * @param apiScope (Optional) When true, returns API-level scopes instead of application-level scopes. Default: false.
+ * @returns An object containing the OAuth scopes available to the application.
+ */
+export async function getAvailableScopesForApplication(api: AxwayApi, id: string, apiScope: boolean = false) {
+  try {
+    const rawScopes = await api.getAvailableScopesForApplication(id, apiScope);
+    const scopes = (rawScopes || []).map(transformAvailableScope);
+    return {
+      applicationId: id,
+      count: scopes.length,
+      availableScopes: scopes,
+      message: `Application ${id} has ${scopes.length} OAuth scopes available.`,
+      relatedTools: [
+        {
+          tool_name: 'get_application_scopes',
+          description: `List OAuth scopes already assigned to application '${id}'.`,
+          parameters: [{ name: 'id', value: id }]
+        }
+      ]
+    };
+  } catch (error) {
+    console.error(`Error getting available OAuth scopes for application ${id}:`, error);
     throw error;
   }
 }

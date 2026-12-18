@@ -564,6 +564,25 @@ export class AxwayApi {
         const response = await this.apiManager.get(`/applications/${id}/permissions`);
         return response.data;
     }
+    /**
+     * Gets the OAuth scopes associated with an application.
+     * @param id The application ID.
+     * @returns A promise that resolves to the list of OAuth scopes assigned to the application.
+     */
+    async getApplicationScopes(id) {
+        const response = await this.apiManager.get(`/applications/${id}/scope`);
+        return response.data;
+    }
+    /**
+     * Gets the OAuth scopes available to an application.
+     * @param id The application ID.
+     * @param apiScope (Optional) When true, returns API-level scopes instead of application-level scopes. Default: false.
+     * @returns A promise that resolves to the list of OAuth scopes available to the application.
+     */
+    async getAvailableScopesForApplication(id, apiScope = false) {
+        const response = await this.apiManager.get(`/applications/${id}/availablescopes`, { params: { apiScope } });
+        return response.data;
+    }
     // --- API Manager methods (API Proxies) ---
     /**
      * Lists all API proxies (frontend APIs).

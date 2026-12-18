@@ -63,4 +63,5 @@ This repository provides canonical AI agent skills located under [`skills/`](ski
 - **Prompts:**
   - `axway_apim_gateway_diagnose`: Diagnostic troubleshooting flow.
   - `axway_apim_policy_develop`: Interactive policy authoring playbook.
+  - `axway_apim_application_inspect`: Application inspection flow (details, OAuth scopes, access, quotas).
 - **Example MCP client config:** See [`mcp.json.example`](mcp.json.example).
